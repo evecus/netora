@@ -1,35 +1,21 @@
-//! 配置持久化（redb 单文件 KV 数据库），1:1 对齐 Go 版 internal/store。
+//! 配置持久化（单个 JSON 文件，内存缓存 + 原子落盘），承担 Go 版 internal/store 的职责。
 //!
-//! Go 版用 bbolt（纯 Go 单文件 KV，schema 对齐 UCI sections）；Rust 版用 redb
-//! （纯 Rust、无 C 依赖的嵌入式 KV，同样是单文件 + ACID），表结构与 Go 的
-//! bucket 一一对应：meta / config_json / auth，均为单行存储。
-//! 选型理由同 Go 版注释：比 SQLite 轻量得多，无 schema、无 C 工具链依赖，
-//! 足以承载本包极简的存储需求。
+//! Go 版用 bbolt（纯 Go 单文件 KV）；这里改为单个 JSON 文件，把原 meta /
+//! config_json / auth 三个 bucket 合并为一份结构：启动时载入内存，写入时先写
+//! 临时文件再 rename 覆盖，异常中断不会写坏文件。无 schema、无 C 依赖。
 
 use crate::config::Config;
 use crate::paths;
-use anyhow::Result;
-use redb::{Database, TableDefinition};
+use anyhow::{Context, Result};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// netora 应用版本（对齐 bbolt meta bucket 里的 version）。
+/// netora 应用版本（对齐 Go 版 meta bucket 里的 version）。
 pub const APP_VERSION: &str = "1.0.0";
 
-/// meta 表：仅存版本号（对齐 Go bucketMeta / metaVersion）。
-const TABLE_META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
-/// config 表：整份 Config JSON 单行存储（对齐 Go bucketConf / confRowID）。
-const TABLE_CONF: TableDefinition<&str, &[u8]> = TableDefinition::new("config_json");
-/// auth 表：凭据单行存储（对齐 Go bucketAuth / authRowID）。
-const TABLE_AUTH: TableDefinition<&str, &[u8]> = TableDefinition::new("auth");
-
-/// 单行 row key（对齐 Go confRowID / authRowID 的 "1"）。
-const ROW_ID: &str = "1";
-/// meta 表里的版本 key（对齐 Go metaVersion）。
-const META_VERSION: &str = "version";
-
-/// 认证凭据（auth 表单行存储，替代旧 auth.json）。
+/// 认证凭据（原 auth bucket 的单行存储）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Credentials {
     pub username: String,
@@ -38,110 +24,125 @@ pub struct Credentials {
     pub auth_disabled: bool, // true 时跳过登录校验，允许无验证访问
 }
 
+/// 单文件持久化结构：原 meta / config_json / auth 三个 bucket 合并于此。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoreData {
+    version: String,
+    #[serde(default)]
+    version_set_at: String,
+    #[serde(default)]
+    config: Option<Config>,
+    #[serde(default)]
+    auth: Option<Credentials>,
+}
+
+impl Default for StoreData {
+    fn default() -> Self {
+        Self {
+            version: APP_VERSION.to_string(),
+            version_set_at: "0".to_string(),
+            config: None,
+            auth: None,
+        }
+    }
+}
+
 pub struct Store {
-    db: Database,
+    path: PathBuf,
+    data: RwLock<StoreData>,
 }
 
 impl Store {
-    /// 打开/创建数据库并初始化 schema（表），对齐 Go Store.New。
+    /// 打开/创建存储文件；首次启动写入默认配置。
     pub fn open() -> Result<Self> {
-        let path = paths::db_path();
+        let path = paths::store_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let db = Database::create(&path)?;
-        {
-            let wf = db.begin_write()?;
-            for t in [&TABLE_META, &TABLE_CONF, &TABLE_AUTH] {
-                let _ = wf.open_table(*t)?;
-            }
-            wf.commit()?;
-        }
-        let s = Self { db };
+        let data: StoreData = if path.exists() {
+            let raw = fs::read(&path)
+                .with_context(|| format!("读取存储文件失败: {}", path.display()))?;
+            serde_json::from_slice(&raw)
+                .with_context(|| format!("解析存储文件失败: {}", path.display()))?
+        } else {
+            StoreData::default()
+        };
+        let s = Self {
+            path,
+            data: RwLock::new(data),
+        };
         // 对齐 Go Load：首次启动写入默认配置
-        if s.load_conf_raw()?.is_none() {
+        if s.data.read().config.is_none() {
             s.save(&Config::default())?;
         }
         Ok(s)
+    }
+
+    /// 原子落盘：写临时文件后 rename 覆盖，避免写一半导致文件损坏。
+    fn flush(&self, data: &StoreData) -> Result<()> {
+        let tmp = self.path.with_extension("json.tmp");
+        let raw = serde_json::to_vec_pretty(data)?;
+        fs::write(&tmp, raw)?;
+        if let Err(e) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
     }
 
     // ── auth（对齐 Go LoadAuth / SaveAuth） ──────────────
 
     /// 读取凭据；不存在返回 None。
     pub fn load_auth(&self) -> Result<Option<Credentials>> {
-        let rn = self.db.begin_read()?;
-        let raw = match rn.open_table(TABLE_AUTH)?.get(ROW_ID)? {
-            Some(v) => v.value().to_vec(),
-            None => return Ok(None),
-        };
-        Ok(Some(serde_json::from_slice(&raw)?))
+        Ok(self.data.read().auth.clone())
     }
 
     /// 保存凭据（整体覆盖）。
     pub fn save_auth(&self, c: &Credentials) -> Result<()> {
-        let raw = serde_json::to_vec(c)?;
-        let wf = self.db.begin_write()?;
-        wf.open_table(TABLE_AUTH)?.insert(ROW_ID, raw.as_slice())?;
-        wf.commit()?;
-        Ok(())
+        let mut data = self.data.write();
+        data.auth = Some(c.clone());
+        self.flush(&data)
     }
 
     // ── config（对齐 Go Load / Save） ────────────────────
 
-    fn load_conf_raw(&self) -> Result<Option<Vec<u8>>> {
-        let rn = self.db.begin_read()?;
-        Ok(rn
-            .open_table(TABLE_CONF)?
-            .get(ROW_ID)?
-            .map(|v| v.value().to_vec()))
-    }
-
-    /// 读取配置；不存在则返回默认值（open 时已落库）。
+    /// 读取配置；不存在则返回默认值（open 时已落盘）。
     pub fn load(&self) -> Result<Config> {
-        let mut cfg: Config = match self.load_conf_raw()? {
-            Some(raw) => serde_json::from_slice(&raw)?,
-            None => Config::default(),
-        };
+        let mut cfg = self
+            .data
+            .read()
+            .config
+            .clone()
+            .unwrap_or_else(Config::default);
         cfg.normalize();
         Ok(cfg)
     }
 
     /// 保存配置（整体覆盖）。
     pub fn save(&self, cfg: &Config) -> Result<()> {
-        let raw = serde_json::to_vec(cfg)?;
-        let wf = self.db.begin_write()?;
-        wf.open_table(TABLE_CONF)?.insert(ROW_ID, raw.as_slice())?;
-        wf.commit()?;
-        Ok(())
+        let mut data = self.data.write();
+        data.config = Some(cfg.clone());
+        self.flush(&data)
     }
 
     // ── version（对齐 Go Version / SetVersion） ──────────
 
     /// netora 应用版本，缺省返回 APP_VERSION。
     pub fn version(&self) -> String {
-        let rn = match self.db.begin_read() {
-            Ok(rn) => rn,
-            Err(_) => return APP_VERSION.to_string(),
-        };
-        let v = rn
-            .open_table(TABLE_META)
-            .ok()
-            .and_then(|t| t.get(META_VERSION).ok().flatten())
-            .map(|v| String::from_utf8_lossy(v.value()).to_string())
-            .filter(|v| !v.is_empty());
-        v.unwrap_or_else(|| APP_VERSION.to_string())
+        let v = self.data.read().version.clone();
+        if v.is_empty() {
+            APP_VERSION.to_string()
+        } else {
+            v
+        }
     }
 
     /// 写入版本（对齐 Go Store.SetVersion：同时记录 version_set_at）。
     pub fn set_version(&self, v: &str) -> Result<()> {
-        let wf = self.db.begin_write()?;
-        {
-            let mut t = wf.open_table(TABLE_META)?;
-            t.insert(META_VERSION, v.as_bytes())?;
-            t.insert("version_set_at", "0".as_bytes())?;
-        }
-        wf.commit()?;
-        Ok(())
+        let mut data = self.data.write();
+        data.version = v.to_string();
+        data.version_set_at = "0".to_string();
+        self.flush(&data)
     }
 
     // ── profiles（文件型配置，两个版本一致） ─────────────

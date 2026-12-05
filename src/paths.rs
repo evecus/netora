@@ -45,9 +45,9 @@ pub fn nft_dir() -> PathBuf {
     home().join("firewall")
 }
 
-/// 数据库文件（redb，对齐 Go 版 paths.DBPath = <数据目录>/netora.db）。
-pub fn db_path() -> PathBuf {
-    home().join("netora.db")
+/// 持久化存储文件（单个 JSON，承担 Go 版 paths.DBPath 的角色）。
+pub fn store_path() -> PathBuf {
+    home().join("netora.json")
 }
 
 pub fn geoip_cn_nft() -> PathBuf {

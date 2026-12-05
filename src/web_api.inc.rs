@@ -11,7 +11,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::convert::Infallible;
 
 use crate::config::Config;
 use crate::AppState;
@@ -498,7 +497,7 @@ pub async fn handle_clear_core_log(State(state): State<AppState>) -> Json<serde_
 }
 
 /// SSE 实时推送 core 日志（对齐 Go 版 handleLogStream）。
-pub async fn handle_log_stream(State(state): State<AppState>) -> Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>> {
+pub async fn handle_log_stream(State(state): State<AppState>) -> impl IntoResponse {
     let initial = state.log.read_core();
     let rx = state.log.subscribe();
     use tokio_stream::{wrappers::BroadcastStream, StreamExt};
