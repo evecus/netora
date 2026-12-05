@@ -331,7 +331,14 @@ impl CoreManager {
                 if self.shutting_down.load(Ordering::SeqCst) {
                     return;
                 }
-                thread::sleep(Duration::from_millis(200));
+                // 启动后 CRASH_WINDOW 内保持 200ms 轮询，精确判定「5 秒内退出=崩溃」；
+                // 超过窗口后放宽到 20s，避免常驻高频唤醒耗电。
+                let poll = if start_time.elapsed() < CRASH_WINDOW {
+                    Duration::from_millis(200)
+                } else {
+                    Duration::from_secs(20)
+                };
+                thread::sleep(poll);
             }
             let elapsed = start_time.elapsed();
 
