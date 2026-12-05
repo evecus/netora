@@ -55,7 +55,12 @@ pub fn extract_geoip_elements(path: &Path) -> anyhow::Result<String> {
             let inner_start = after + brace + 1;
             if let Some(end) = data[inner_start..].find('}') {
                 let inner = &data[inner_start..inner_start + end];
-                let entries: Vec<&str> = inner.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                // 每行形如 "1.0.1.0/24,"（自带尾逗号），先去掉再统一 join，避免 ",, " 破坏 nft 语法
+                let entries: Vec<&str> = inner.lines()
+                    .map(str::trim)
+                    .map(|l| l.trim_end_matches(',').trim())
+                    .filter(|l| !l.is_empty())
+                    .collect();
                 if entries.is_empty() { anyhow::bail!("geoip 文件 {} elements 块为空", path.display()); }
                 return Ok(entries.join(", "));
             } else {
