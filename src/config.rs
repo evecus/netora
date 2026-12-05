@@ -68,6 +68,9 @@ pub struct ProxySection {
     pub ipv4_proxy: bool,
     #[serde(default)]
     pub ipv6_proxy: bool,
+    /// 防火墙后端：`iptables`（默认）或 `nftables`，由用户在面板选择，不再自动检测。
+    #[serde(default = "default_firewall_backend")]
+    pub firewall_backend: String,
     #[serde(default)]
     pub fake_ip_ping_hijack: bool,
     #[serde(default)]
@@ -255,9 +258,14 @@ impl Default for ConfigSection {
     }
 }
 
+fn default_firewall_backend() -> String {
+    "iptables".into()
+}
+
 impl Default for ProxySection {
     fn default() -> Self {
         Self {
+            firewall_backend: default_firewall_backend(),
             enabled: true,
             ipv4_dns_hijack: true,
             ipv6_dns_hijack: true,

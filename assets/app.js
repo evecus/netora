@@ -582,6 +582,10 @@ route('#/proxy', async (c) => {
     // 「启用代理」为总开关：开启即默认代理 IPv4；IPv6 开启才代理 IPv6
     b.appendChild(mk('IPv6', 'ipv6_proxy'));
     b.appendChild(mk('Fake-IP Ping 劫持', 'fake_ip_ping_hijack'));
+    const fwSel = UI.el('select', {});
+    ['iptables', 'nftables'].forEach(m => fwSel.appendChild(UI.el('option', { value: m }, m)));
+    fwSel.value = p.firewall_backend || 'iptables'; fwSel.addEventListener('change', () => p.firewall_backend = fwSel.value);
+    b.appendChild(UI.field('防火墙后端', fwSel));
     const tcpSel = UI.el('select', {});
     ['redirect', 'tproxy', 'tun'].forEach(m => tcpSel.appendChild(UI.el('option', { value: m }, m)));
     tcpSel.value = p.tcp_mode; tcpSel.addEventListener('change', () => p.tcp_mode = tcpSel.value);

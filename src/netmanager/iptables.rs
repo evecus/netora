@@ -69,58 +69,13 @@ fn chain_table(chain: &str) -> &'static str {
     }
 }
 
-/// 检测系统当前使用的防火墙后端。
-/// 优先级：
-///   0. 环境变量 NETORA_FIREWALL_BACKEND=nftables|iptables 强制指定；
-///   1. nft 存在且 OpenWrt fw4 在运行 → nftables；
-///   2. nft 存在且内核 nf_tables 可用（Debian/Ubuntu 等普通 Linux，没有 fw4 表）→ nftables；
-///   3. 有 iptables → iptables（内核没有 nf_tables 的老系统兜底）；
-///   4. 都没有 → 回退 nftables。
-///
-/// 注意：Debian/Ubuntu 上的 iptables 多半只是 iptables-nft 垫片，不能因为它存在就放弃原生 nft。
-pub fn detect_backend() -> Backend {
-    match std::env::var("NETORA_FIREWALL_BACKEND").ok().as_deref() {
-        Some("nftables") | Some("nft") => return Backend::Nftables,
-        Some("iptables") => return Backend::Iptables,
-        _ => {}
+/// 按配置选择防火墙后端（面板「防火墙后端」）：`nftables` → nft，其余一律 iptables。
+/// 不做自动检测。
+pub fn backend_from_config(name: &str) -> Backend {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "nftables" | "nft" => Backend::Nftables,
+        _ => Backend::Iptables,
     }
-    // netora（Android）：默认优先 iptables —— 设备普遍有 iptables，
-    // 而 nft 命令常是 toybox 空壳。只有显式设了 nft 环境变量，
-    // 或检测到真实运行的 fw4 表（OpenWrt 场景）才用 nftables。
-    if fw4_running() {
-        return Backend::Nftables;
-    }
-    if crate::netmanager::has_command("iptables") {
-        return Backend::Iptables;
-    }
-    if crate::netmanager::has_command("nft") {
-        return Backend::Nftables;
-    }
-    Backend::Iptables
-}
-
-fn fw4_running() -> bool {
-    if !crate::netmanager::has_command("nft") {
-        return false;
-    }
-    if let Ok(out) = Command::new("nft").args(["list", "table", "inet", "fw4"]).output() {
-        if out.status.success() && !out.stdout.is_empty() {
-            return true;
-        }
-    }
-    if crate::netmanager::has_command("fw4") {
-        // 对齐 Go：CombinedOutput（stdout + stderr），且要求命令执行成功。
-        if let Ok(out) = Command::new("/etc/init.d/firewall").arg("status").output() {
-            if out.status.success() {
-                let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-                s.push_str(&String::from_utf8_lossy(&out.stderr));
-                if s.to_lowercase().contains("running") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 // ── apply / cleanup 入口 ────────────────────────────────
@@ -129,7 +84,7 @@ pub fn apply(mgr: &NetManager, cfg: &Config, lan_devs: &[String]) -> anyhow::Res
     let p = &cfg.proxy;
     let r = &cfg.routing;
     mgr.log
-        .app("代理", "检测到 iptables 防火墙，使用 iptables 应用流量劫持规则。");
+        .app("代理", "使用 iptables 应用流量劫持规则。");
 
     // 先清理旧规则，保证幂等。
     cleanup(mgr, cfg);
@@ -1109,5 +1064,19 @@ impl MatchSupportCache {
         };
         self.map.insert(key, supported);
         supported
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    #[test]
+    fn backend_follows_config() {
+        assert_eq!(backend_from_config("nftables"), Backend::Nftables);
+        assert_eq!(backend_from_config("nft"), Backend::Nftables);
+        assert_eq!(backend_from_config("iptables"), Backend::Iptables);
+        assert_eq!(backend_from_config(""), Backend::Iptables);
+        assert_eq!(backend_from_config("garbage"), Backend::Iptables);
     }
 }

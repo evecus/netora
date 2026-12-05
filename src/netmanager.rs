@@ -91,10 +91,10 @@ impl NetManager {
             run("ip", &["-6", "route", "add", &p.fake_ip6_range, "dev", &r.dummy_device]);
         }
 
-        // 流量劫持规则：优先 nftables（fw4 已安装且运行），否则回退 iptables（对齐 proxy.init:236-241）。
+        // 流量劫持规则：使用面板里选择的防火墙后端（iptables / nftables），不再自动检测。
         let lan_devs = resolve_lan_devices(&p.lan_inbound_interface);
-        let backend = iptables::detect_backend();
-        self.log.app("代理", &format!("检测到防火墙后端：{}。", backend));
+        let backend = iptables::backend_from_config(&p.firewall_backend);
+        self.log.app("代理", &format!("使用防火墙后端：{}。", backend));
         if backend == iptables::Backend::Iptables {
             return crate::netmanager::iptables::apply(self, cfg, &lan_devs);
         }
@@ -156,7 +156,7 @@ impl NetManager {
             return;
         }
         // iptables 回退：TUN 放行规则已在 applyIptables 中通过 filter INPUT/FORWARD 完成，这里直接跳过。
-        if iptables::detect_backend() == iptables::Backend::Iptables {
+        if iptables::backend_from_config(&p.firewall_backend) == iptables::Backend::Iptables {
             return;
         }
         // 检测可用的防火墙表：优先 fw4（OpenWrt），回退 filter（普通 Linux）
