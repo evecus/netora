@@ -501,7 +501,9 @@ pub async fn handle_log_stream(State(state): State<AppState>) -> impl IntoRespon
     let initial = state.log.read_core();
     let rx = state.log.subscribe();
     use tokio_stream::{wrappers::BroadcastStream, StreamExt};
-    let head = tokio_stream::iter(vec![Ok(Event::default().data(initial))]);
+    let head = tokio_stream::iter(vec![Ok::<Event, std::convert::Infallible>(
+        Event::default().data(initial),
+    )]);
     let tail = BroadcastStream::new(rx).map(|res| {
         Ok(Event::default().data(res.unwrap_or_default()))
     });
