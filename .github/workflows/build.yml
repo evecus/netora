@@ -47,9 +47,10 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -e
-          MOD=netora
-          STAGE="$PWD/stage/$MOD"
-          rm -rf "$PWD/stage"
+          # 关键：Magisk/KSU 安装器要求 META-INF/、module.prop 位于 zip 根目录，
+          # 绝不能套一层 netora/ 顶层目录，否则报 "specified file not found in archive"。
+          STAGE="$PWD/stage"
+          rm -rf "$STAGE"
           mkdir -p "$STAGE"
           cp -r module/. "$STAGE/"
 
@@ -63,8 +64,9 @@ jobs:
           [ -x "$STRIP" ] && "$STRIP" "$STAGE/bin/netora" || true
 
           cd stage
-          zip -r ../netora-module.zip "$MOD"
-          unzip -l ../netora-module.zip | head -30
+          zip -r ../netora-module.zip .
+          echo "=== zip 根目录结构（META-INF/module.prop 必须在根） ==="
+          unzip -l ../netora-module.zip | head -12
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
