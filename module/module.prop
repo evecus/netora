@@ -1,0 +1,6 @@
+id=netora
+name=netora
+version=v0.1.0
+versionCode=1
+author=netora
+description=Android transparent proxy control layer (Rust). KernelSU WebUI, config-driven core, China-IP bypass.

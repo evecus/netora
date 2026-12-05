@@ -1,0 +1,17 @@
+#!/system/bin/sh
+# inotifyd 回调：模块 disable 文件变化 → 自动启停代理
+# 参数: $1=events(n=创建,d=删除) $2=monitor_dir $3=monitor_file
+
+DATA=/data/adb/netora
+CLI="$DATA/bin/netora"
+
+[ "$3" = "disable" ] || exit 0
+
+case "$1" in
+  d)  # disable 删除 → 模块启用 → 启动
+    "$CLI" start >/dev/null 2>&1
+    ;;
+  n)  # disable 创建 → 模块禁用 → 停止（防止残留规则断网）
+    "$CLI" stop >/dev/null 2>&1
+    ;;
+esac
