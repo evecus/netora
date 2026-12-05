@@ -1,0 +1,6 @@
+id=netora
+name=Netora
+version=v1.0.0
+versionCode=10000
+author=netora
+description=Android transparent proxy panel (Rust daemon + built-in HTTP UI on 127.0.0.1:19990). Core binary user-defined, China-IP bypass.

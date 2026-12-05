@@ -1,0 +1,76 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+env:
+  BIN_NAME: netora
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-android-arm64:
+    name: android-aarch64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build (aarch64-linux-android, release)
+        run: cargo ndk --target aarch64-linux-android --platform 26 build --release
+
+      - name: Assemble KernelSU module zip
+        env:
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -e
+          # 关键：Magisk/KSU 安装器要求 META-INF/、module.prop 位于 zip 根目录，
+          # 绝不能套一层 netora/ 顶层目录，否则报 "specified file not found in archive"。
+          STAGE="$PWD/stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -r module/. "$STAGE/"
+
+          # 注入交叉编译产物，删掉占位说明
+          cp target/aarch64-linux-android/release/netora "$STAGE/bin/netora"
+          rm -f "$STAGE/bin/README.txt"
+          chmod 0755 "$STAGE/bin/netora"
+
+          # 用 NDK 的 llvm-strip 再剥一次符号，减小体积
+          STRIP="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+          [ -x "$STRIP" ] && "$STRIP" "$STAGE/bin/netora" || true
+
+          cd stage
+          zip -r ../netora-module.zip .
+          echo "=== zip 根目录结构（META-INF/module.prop 必须在根） ==="
+          unzip -l ../netora-module.zip | head -12
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test
+          prerelease: true
+          files: netora-module.zip

@@ -1,0 +1,18 @@
+#!/system/bin/sh
+# inotifyd 回调：模块 disable 文件变化 → 启停 netora 守护进程。
+# 注意：这里控制的是常驻守护进程本身；代理核心的启停由面板/API 负责。
+# 参数: $1=events(n=创建/移入, d=删除) $2=monitor_dir $3=monitor_file
+
+DATA=/data/adb/netora
+DAEMON="$DATA/scripts/netora-daemon.sh"
+
+[ "$3" = "disable" ] || exit 0
+
+case "$1" in
+  *d*)  # disable 删除 → 模块启用 → 启动守护进程
+    "$DAEMON" start
+    ;;
+  *n*)  # disable 创建 → 模块禁用 → 停止守护进程（连带清理规则）
+    "$DAEMON" stop
+    ;;
+esac
